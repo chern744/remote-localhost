@@ -37,12 +37,12 @@
         <h2>Android ports</h2>
         <span id="route-count" class="muted">0 routes</span>
       </div>
-      <p class="panel-hint">On the phone these are <code>127.0.0.1:&lt;port&gt;</code>. Traffic is relayed to the target on this PC.</p>
+      <p class="panel-hint">On the phone these are <code>127.0.0.1:&lt;port&gt;</code>. Traffic is relayed to the target on this PC. Android only lets apps bind <code>1024</code> and up.</p>
       <div id="routes" class="routes"></div>
       <form id="add-form" class="add-form" autocomplete="off">
         <div class="field">
           <label for="add-android">Android</label>
-          <input id="add-android" name="android" type="number" min="1" max="65535" placeholder="1001" required>
+          <input id="add-android" name="android" type="number" min="1024" max="65535" placeholder="1101" required>
         </div>
         <div class="field grow">
           <label for="add-host">Target host</label>
@@ -59,7 +59,7 @@
         <button class="btn primary" type="submit">Add</button>
       </form>
       <div class="panel-actions">
-        <button id="mirror-btn" class="btn ghost" type="button">Add mirror 1001–1010</button>
+        <button id="mirror-btn" class="btn ghost" type="button">Add mirror 1101–1110</button>
       </div>
     </section>
 

@@ -145,14 +145,18 @@ function renderHeader() {
 
   const androidInput = $('#add-android');
   if (androidInput && !androidInput.value) {
-    androidInput.placeholder = String(state.status?.nextAndroidPort || 1001);
+    androidInput.placeholder = String(state.status?.nextAndroidPort || 1101);
   }
 }
 
 function routeRow(route) {
   const info = listenerFor(route.android);
+  const lowPort = route.android < 1024;
   let statusClass = 'wait';
-  let statusText = 'waiting for phone';
+  let statusText = lowPort
+    ? 'needs 1024+ on Android'
+    : 'waiting for phone';
+  if (lowPort) statusClass = 'error';
   if ((state.status?.clients || []).length > 0) {
     if (!info) {
       statusText = 'applying…';
@@ -439,7 +443,7 @@ function bindEvents() {
     try {
       const result = await api('/api/routes/mirror', {
         method: 'POST',
-        body: JSON.stringify({ from: 1001, to: 1010 }),
+        body: JSON.stringify({ from: 1101, to: 1110 }),
       });
       toast(result.added ? `Added ${result.added} mirror routes` : 'Nothing to add');
       await refresh();

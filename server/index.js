@@ -16,8 +16,9 @@ const startedAt = Date.now();
 const HELP = `Remote Localhost ${version}
 
 Expose services running on this PC's localhost to an Android device running
-Termux. The phone binds 127.0.0.1:1001, 1002, 1003, ... and every connection is
-relayed over one TCP tunnel to a port on this machine.
+Termux. The phone binds 127.0.0.1:1101, 1102, 1103, ... and every connection is
+relayed over one TCP tunnel to a port on this machine. Android only lets apps
+bind ports 1024 and up.
 
 Usage:
   node server/index.js [options]
@@ -197,10 +198,20 @@ async function main() {
   console.log(`  Config     ${configPath}`);
   console.log(`  Token      ${config.token}`);
   if (created) {
-    console.log('  Created config.json with default routes 1001 → 1001, 1002 → 1002, 1003 → 1003.');
+    console.log('  Created config.json with default routes 1101 → 1101, 1102 → 1102, 1103 → 1103.');
   }
   if (loopbackOnly) {
     console.log('  Note: bound to loopback, so phones on the LAN cannot connect.');
+  }
+  const lowPorts = config.routes
+    .filter((route) => route.android < 1024)
+    .map((route) => route.android);
+  if (lowPorts.length > 0) {
+    const subject = lowPorts.length === 1 ? 'is' : 'are';
+    console.log(
+      `  Note: ${lowPorts.join(', ')} ${subject} below port 1024 — Android refuses to bind` +
+        ' them; move the route to 1101 or higher.',
+    );
   }
   console.log('');
   log('info', `Dashboard listening on ${dashboard}`);

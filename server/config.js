@@ -10,9 +10,11 @@ export const DEFAULTS = {
   routes: [],
 };
 
-/** Ports 1001..1003 mirrored to the same port on this PC, out of the box. */
+/** Ports 1101..1103 mirrored to the same port on this PC, out of the box.
+ *  Android only lets unprivileged apps bind 1024 and up, so the phone side
+ *  must stay above that line — 1001..1003 would fail with EACCES. */
 export function defaultRoutes() {
-  return [1001, 1002, 1003].map((port) => ({
+  return [1101, 1102, 1103].map((port) => ({
     android: port,
     host: '127.0.0.1',
     target: port,

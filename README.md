@@ -1,18 +1,20 @@
 # Remote Localhost
 
 Reach services running on **this PC's** `localhost` from an **Android phone running Termux**.
-The phone listens on `127.0.0.1:1001`, `1002`, `1003`, … and every connection is relayed over a
+The phone listens on `127.0.0.1:1101`, `1102`, `1103`, … and every connection is relayed over a
 single authenticated TCP tunnel back to a port on the PC.
 
 ```
-Android app ──► 127.0.0.1:1001 ──┐
-Android app ──► 127.0.0.1:1002 ──┼─► Termux client ──► tunnel  P C :8788 ──► 127.0.0.1:3000
-Android app ──► 127.0.0.1:1003 ──┘                    (one connection, many channels)
+Android app ──► 127.0.0.1:1101 ──┐
+Android app ──► 127.0.0.1:1102 ──┼─► Termux client ──► tunnel  P C :8788 ──► 127.0.0.1:3000
+Android app ──► 127.0.0.1:1103 ──┘                    (one connection, many channels)
 ```
 
 Why this shape: Android refuses to open listening sockets on public interfaces for unprivileged
 apps, but `127.0.0.1` is fair game — so the phone keeps its loopback ports and the PC does the
 dialling. That also means the phone never needs the target service to be exposed on the LAN.
+The one other Android rule: ports below `1024` are privileged, so a phone-side port must be
+`1024` or higher (`1001` fails with `[Errno 13] Permission denied`).
 
 The same tunnel can travel two ways, and the client picks automatically from what you give it:
 
@@ -49,8 +51,8 @@ or
 npm start
 ```
 
-The first run creates `config.json` with a random token and routes `1001 → 1001`, `1002 → 1002`,
-`1003 → 1003` on `127.0.0.1`, then prints something like:
+The first run creates `config.json` with a random token and routes `1101 → 1101`, `1102 → 1102`,
+`1103 → 1103` on `127.0.0.1`, then prints something like:
 
 ```
   Dashboard  http://192.168.1.105:8787/
@@ -106,12 +108,12 @@ Expected output:
 
 ```
 [16:18:44] connected to 127.0.0.1:8788 (LAPTOP, win32)
-[16:18:44] listening  127.0.0.1:1001  ->  127.0.0.1:1001
-[16:18:44] listening  127.0.0.1:1002  ->  127.0.0.1:1002
-[16:18:44] listening  127.0.0.1:1003  ->  127.0.0.1:1003
+[16:18:44] listening  127.0.0.1:1101  ->  127.0.0.1:1101
+[16:18:44] listening  127.0.0.1:1102  ->  127.0.0.1:1102
+[16:18:44] listening  127.0.0.1:1103  ->  127.0.0.1:1103
 ```
 
-Now, **on the phone**, any app can hit `http://127.0.0.1:1001/` and reach the PC's localhost:1001.
+Now, **on the phone**, any app can hit `http://127.0.0.1:1101/` and reach the PC's localhost:1101.
 
 ## Reach it from another network (WSS)
 
@@ -169,8 +171,11 @@ A route is `android port → host:port on the PC`. Manage them in the dashboard
 (`http://<pc-lan-ip>:8787/`, unlock with the token):
 
 - **Expose** next to any port detected on the PC — picks the next free Android port.
-- **Add mirror 1001–1010** — one route per port, so `1001`…`1010` behave exactly like the PC.
+- **Add mirror 1101–1110** — one route per port, so `1101`…`1110` behave exactly like the PC.
 - Edit/remove any row; changes are pushed to connected phones instantly, no restart.
+
+The Android port must be `1024` or higher: below that Android returns
+`[Errno 13] Permission denied` to any app without root, and the dashboard marks such a row red.
 
 Phones get the table from the server, so the PC stays the source of truth. `--route` on the
 client overrides it when you want a one-off mapping.
@@ -188,8 +193,8 @@ rlh [options]
   --config <file>          default ~/.config/rlh/config.json
   --bind <addr>            local bind address, default 127.0.0.1
   --name <name>            name shown in the dashboard
-  --route 1001=3000        local mapping ANDROID=TARGET[@HOST]; repeatable,
-  --route 1002=3000@10.0.0.5   overrides the server route table
+  --route 1101=3000        local mapping ANDROID=TARGET[@HOST]; repeatable,
+  --route 1102=3000@10.0.0.5   overrides the server route table (ANDROID ≥ 1024)
   --check                  test the connection and exit
   --no-reconnect           exit when the tunnel drops
   -v, --verbose            log every relayed connection
@@ -215,7 +220,7 @@ node server/index.js [--config <file>] [--http-port 8787] [--tunnel-port 8788]
   "tunnelPort": 8788,
   "bind": "0.0.0.0",
   "routes": [
-    { "android": 1001, "host": "127.0.0.1", "target": 1001, "name": "localhost:1001" }
+    { "android": 1101, "host": "127.0.0.1", "target": 1101, "name": "localhost:1101" }
   ]
 }
 ```
@@ -259,6 +264,7 @@ HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
 | Phone's IP is on another subnet than the PC | the firewall rule only covers `LocalSubnet`; pass the phone's address, e.g. `-IncludePublic -PublicRemoteAddress 10.0.0.23` |
 | `connection rejected: invalid token` | token in `~/.config/rlh/config.json` is stale — re-run the installer |
 | `cannot listen on 127.0.0.1:1001` | another app on the phone owns that port; pick a different Android port |
+| `cannot listen on …: [Errno 13] Permission denied` | the Android port is below `1024`, which Android reserves for root — move the route to `1101` or higher in the dashboard (rows below 1024 are marked red) |
 | Phone shows `listening`, but the request fails instantly | nothing is listening on the PC target port — check the route's target |
 | `EADDRINUSE` on the PC at startup | change `httpPort`/`tunnelPort` in `config.json` |
 | Tunnel drops when the screen sleeps | run `termux-wake-lock`, and allow Termux to run in the background |
@@ -273,14 +279,14 @@ HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
 The Termux client runs fine on the PC against a throwaway loopback alias:
 
 ```bash
-node -e "require('http').createServer((q,s)=>s.end('hello\n')).listen(1001,'127.0.0.1')"
+node -e "require('http').createServer((q,s)=>s.end('hello\n')).listen(1101,'127.0.0.1')"
 node server/index.js
 python termux/client.py --host 127.0.0.1 --port 8788 --token <token> --bind 127.0.0.2
-curl http://127.0.0.2:1001/    # -> hello
+curl http://127.0.0.2:1101/    # -> hello
 ```
 
 `--bind 127.0.0.2` stands in for "the phone's loopback", so the fake service on the PC keeps
-`127.0.0.1:1001` to itself.
+`127.0.0.1:1101` to itself.
 
 The WebSocket transport can be exercised the same way — no Cloudflare needed:
 

@@ -230,5 +230,6 @@ else
   echo "  Boot:   re-run with --boot to autostart after a reboot"
 fi
 echo ""
-echo "  On this phone, open http://127.0.0.1:1001 (or any mapped port)."
+echo "  On this phone, open http://127.0.0.1:1101 (or any mapped port)."
+echo "  Ports must be 1024 or higher — Android reserves the ports below that."
 echo ""

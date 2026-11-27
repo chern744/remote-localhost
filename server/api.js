@@ -183,7 +183,7 @@ export function createApiServer(ctx) {
 
     if (req.method === 'POST' && pathname === '/api/routes/mirror') {
       const body = await readJson(req);
-      const from = body.from === undefined ? 1001 : asPort(body.from, 'from');
+      const from = body.from === undefined ? 1101 : asPort(body.from, 'from');
       const to = body.to === undefined ? Math.min(from + 9, 65535) : asPort(body.to, 'to');
       if (to < from) throw new HttpError(400, '"to" must be greater than or equal to "from"');
       if (to - from + 1 > 100) throw new HttpError(400, 'at most 100 mirror routes at a time');
@@ -407,7 +407,7 @@ function asName(value) {
   return String(value).trim().slice(0, 60);
 }
 
-function nextAndroidPort(routes, start = 1001) {
+function nextAndroidPort(routes, start = 1101) {
   const used = new Set(routes.map((route) => route.android));
   let port = start;
   while (port <= 65535 && used.has(port)) port += 1;

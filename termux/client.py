@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -47,6 +48,26 @@ class ProtocolError(Exception):
 
 class AuthError(Exception):
     pass
+
+
+def bind_hint(exc, bind, port):
+    """Explain a failed bind() in terms the phone owner can act on."""
+    reason = getattr(exc, "errno", None)
+    if reason == errno.EACCES or reason == errno.EPERM:
+        if port < 1024:
+            return (
+                "Android only allows ports 1024+ without root — pick a higher "
+                "Android port (1101 and up)"
+            )
+        return (
+            "the system refused the socket; another user's process may own this "
+            "port, or a security policy blocks binding it"
+        )
+    if reason == errno.EADDRINUSE:
+        return "another app on the phone already uses this port — pick a different one"
+    if reason == errno.EADDRNOTAVAIL:
+        return f"{bind} is not an address of this device — check --bind"
+    return ""
 
 
 class Logger:
@@ -680,10 +701,13 @@ class Listener:
                     )
                 except OSError as exc:
                     message = str(exc)
+                    hint = bind_hint(exc, self.tunnel.opts.bind, self.port)
+                    if hint:
+                        message = f"{message} — {hint}"
                     self.tunnel.set_listener_status(self.port, False, message)
                     if message != self.last_error:
                         self.tunnel.log.warn(
-                            f"cannot listen on 127.0.0.1:{self.port}: {message}"
+                            f"cannot listen on {self.tunnel.opts.bind}:{self.port}: {message}"
                         )
                         self.last_error = message
                     if self.tunnel.stop_event.wait(5.0):
@@ -1039,14 +1063,17 @@ class Tunnel:
             self.listener_status.pop(str(port), None)
 
     def _report_status(self):
+        # Build and send under the same lock: listener threads call this
+        # concurrently, and a frame built outside the lock can be overtaken by
+        # a newer one, leaving the server with a stale (smaller) listener map.
         with self.status_lock:
             payload = {
                 "listeners": {
                     port: dict(info) for port, info in self.listener_status.items()
                 }
             }
-        if self.connected:
-            self._send(STATUS, 0, payload)
+            if self.connected:
+                self._send(STATUS, 0, payload)
 
     # -- channels --------------------------------------------------------
 
@@ -1161,7 +1188,7 @@ def load_config(path):
 def parse_route(spec):
     android_part, separator, rest = spec.partition("=")
     if not separator:
-        raise ValueError("--route must look like 1001=3000 or 1001=3000@192.168.1.5")
+        raise ValueError("--route must look like 1101=3000 or 1101=3000@192.168.1.5")
     host = "127.0.0.1"
     if "@" in rest:
         target_part, host = rest.split("@", 1)
