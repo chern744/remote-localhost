@@ -1,0 +1,16 @@
+{
+  "name": "remote-localhost",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Expose this PC's localhost to Android/Termux on ports 1001, 1002, 1003, ...",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "bin": {
+    "rlh-server": "server/index.js"
+  }
+}

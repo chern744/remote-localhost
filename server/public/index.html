@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Remote Localhost</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="glow" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="30" height="30">
+          <rect x="1" y="1" width="30" height="30" rx="8" fill="#0d141c" stroke="#233140"/>
+          <path d="M9 12h10a4 4 0 0 1 0 8h-6" fill="none" stroke="#3ddc97" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M12 8l-4 4 4 4" fill="none" stroke="#3ddc97" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M22 20l4 4-4 4" fill="none" stroke="#f5b94a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div>
+        <h1>Remote Localhost</h1>
+        <p class="tagline">Termux port relay</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <span id="client-pill" class="pill offline"><span class="dot"></span><span id="client-text">no phone connected</span></span>
+      <button id="disconnect-btn" class="btn ghost small hidden" type="button">Disconnect</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Android ports</h2>
+        <span id="route-count" class="muted">0 routes</span>
+      </div>
+      <p class="panel-hint">On the phone these are <code>127.0.0.1:&lt;port&gt;</code>. Traffic is relayed to the target on this PC.</p>
+      <div id="routes" class="routes"></div>
+      <form id="add-form" class="add-form" autocomplete="off">
+        <div class="field">
+          <label for="add-android">Android</label>
+          <input id="add-android" name="android" type="number" min="1" max="65535" placeholder="1001" required>
+        </div>
+        <div class="field grow">
+          <label for="add-host">Target host</label>
+          <input id="add-host" name="host" value="127.0.0.1" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="add-target">Port</label>
+          <input id="add-target" name="target" type="number" min="1" max="65535" placeholder="3000" required>
+        </div>
+        <div class="field grow">
+          <label for="add-name">Label</label>
+          <input id="add-name" name="name" placeholder="optional" maxlength="60">
+        </div>
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+      <div class="panel-actions">
+        <button id="mirror-btn" class="btn ghost" type="button">Add mirror 1001–1010</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Listening on this PC</h2>
+        <label class="toggle"><input id="show-system" type="checkbox"> show system</label>
+      </div>
+      <input id="port-filter" class="input filter" type="search" placeholder="Filter port or process…" spellcheck="false">
+      <div id="ports" class="ports"></div>
+    </section>
+
+    <section class="panel wide">
+      <div class="panel-head">
+        <h2>Connect from Termux</h2>
+        <span id="setup-state" class="muted"></span>
+      </div>
+      <p class="panel-hint">Run this once inside Termux. It installs the <code>rlh</code> command and saves this server's address and token.</p>
+      <div class="cmd">
+        <code id="install-cmd">…</code>
+        <button id="copy-cmd" class="btn small" type="button">Copy</button>
+      </div>
+      <div class="setup-grid">
+        <div>
+          <h3>Start the relay</h3>
+          <div class="cmd">
+            <code>rlh</code>
+            <button class="btn small" data-copy="rlh" type="button">Copy</button>
+          </div>
+          <p class="panel-hint">Keep it running. Re-run the installer with <code>--boot</code> for autostart via Termux:Boot.</p>
+        </div>
+        <div>
+          <h3>Manual setup</h3>
+          <div class="cmd">
+            <code id="manual-cmd">…</code>
+            <button id="copy-manual" class="btn small" type="button">Copy</button>
+          </div>
+          <p class="panel-hint">No installer: download the client and run it directly.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel wide">
+      <div class="panel-head">
+        <h2>Activity</h2>
+        <button id="clear-log" class="btn ghost small" type="button">Clear</button>
+      </div>
+      <ol id="log" class="log"></ol>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span class="muted">token</span>
+    <code id="token-chip">••••••••</code>
+    <button id="reveal-token" class="link" type="button">reveal</button>
+    <span class="spacer"></span>
+    <span id="footer-host" class="muted"></span>
+  </footer>
+
+  <div id="login" class="overlay">
+    <form id="login-form" class="login-card">
+      <h2>Unlock the controller</h2>
+      <p>Paste the token printed by the server. It is also stored in <code>config.json</code>.</p>
+      <input id="login-token" type="password" placeholder="token" spellcheck="false" autocomplete="off">
+      <button class="btn primary" type="submit">Connect</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,206 @@
+# Remote Localhost
+
+Reach services running on **this PC's** `localhost` from an **Android phone running Termux**.
+The phone listens on `127.0.0.1:1001`, `1002`, `1003`, … and every connection is relayed over a
+single authenticated TCP tunnel back to a port on the PC.
+
+```
+Android app ──► 127.0.0.1:1001 ──┐
+Android app ──► 127.0.0.1:1002 ──┼─► Termux client ──► tunnel  P C :8788 ──► 127.0.0.1:3000
+Android app ──► 127.0.0.1:1003 ──┘                    (one connection, many channels)
+```
+
+Why this shape: Android refuses to open listening sockets on public interfaces for unprivileged
+apps, but `127.0.0.1` is fair game — so the phone keeps its loopback ports and the PC does the
+dialling. That also means the phone never needs the target service to be exposed on the LAN.
+
+The project ships as two repositories:
+
+| Repository | Contents | Who needs it |
+| --- | --- | --- |
+| [`remote-localhost`](https://github.com/chern744/remote-localhost) | host server, dashboard, firewall helper, installer, client source | the PC |
+| [`remote-localhost-termux`](https://github.com/chern744/remote-localhost-termux) | `client.py`, `install.sh` — nothing else | the phone (clone it directly in Termux) |
+
+## Requirements
+
+- **PC:** Node.js 18+ (`node --version`)
+- **Phone:** Termux (F-Droid or GitHub build) with Python 3 — `pkg install python`
+- PC and phone on the same Wi-Fi / LAN
+
+## Quick start
+
+**1. Start the controller on the PC**
+
+```bat
+start-server.cmd
+```
+
+or
+
+```bash
+npm start
+```
+
+The first run creates `config.json` with a random token and routes `1001 → 1001`, `1002 → 1002`,
+`1003 → 1003` on `127.0.0.1`, then prints something like:
+
+```
+  Dashboard  http://192.168.1.105:8787/
+  Tunnel     192.168.1.105:8788
+  Token      82e1de74fed2b41d1446afb536e991bd
+```
+
+**2. Allow the two ports through the firewall** (PowerShell as Administrator, once)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\windows-firewall.ps1
+```
+
+**3. Install the client on the phone** — copy the one-liner from the dashboard's
+*Connect from Termux* panel, or run:
+
+```bash
+curl -fsSL "http://192.168.1.105:8787/install.sh?token=<token>" | bash
+```
+
+It installs `rlh` in `$PREFIX/bin`, downloads `client.py`, and saves the host/token in
+`~/.config/rlh/config.json`. Add `... | bash -s -- --boot` to also create a Termux:Boot
+autostart script (requires the Termux:Boot app).
+
+Prefer a plain clone? The phone-only repository works on its own:
+
+```bash
+pkg install python git
+git clone https://github.com/chern744/remote-localhost-termux
+cd remote-localhost-termux
+bash install.sh --host 192.168.1.105 --token <token>
+```
+
+The installer copies the local `client.py` when it finds one, so nothing is downloaded from the PC
+except when you run it standalone.
+
+**4. Run it**
+
+```bash
+rlh          # or: rlh --check  to test the connection and exit
+```
+
+Expected output:
+
+```
+[16:18:44] connected to 127.0.0.1:8788 (LAPTOP, win32)
+[16:18:44] listening  127.0.0.1:1001  ->  127.0.0.1:1001
+[16:18:44] listening  127.0.0.1:1002  ->  127.0.0.1:1002
+[16:18:44] listening  127.0.0.1:1003  ->  127.0.0.1:1003
+```
+
+Now, **on the phone**, any app can hit `http://127.0.0.1:1001/` and reach the PC's localhost:1001.
+
+## Routes
+
+A route is `android port → host:port on the PC`. Manage them in the dashboard
+(`http://<pc-lan-ip>:8787/`, unlock with the token):
+
+- **Expose** next to any port detected on the PC — picks the next free Android port.
+- **Add mirror 1001–1010** — one route per port, so `1001`…`1010` behave exactly like the PC.
+- Edit/remove any row; changes are pushed to connected phones instantly, no restart.
+
+Phones get the table from the server, so the PC stays the source of truth. `--route` on the
+client overrides it when you want a one-off mapping.
+
+## Termux client
+
+```
+rlh [options]
+
+  --host <host>            server host or IP (from config)
+  --port <port>            tunnel port, default 8788
+  --token <token>          auth token (from config)
+  --config <file>          default ~/.config/rlh/config.json
+  --bind <addr>            local bind address, default 127.0.0.1
+  --name <name>            name shown in the dashboard
+  --route 1001=3000        local mapping ANDROID=TARGET[@HOST]; repeatable,
+  --route 1002=3000@10.0.0.5   overrides the server route table
+  --check                  test the connection and exit
+  --no-reconnect           exit when the tunnel drops
+  -v, --verbose            log every relayed connection
+  -h, --help / --version
+```
+
+Useful Termux habits: run `termux-wake-lock` before `rlh` so Android does not freeze the
+process, and `--boot` for autostart after a reboot.
+
+## Host server
+
+```
+node server/index.js [--config <file>] [--http-port 8787] [--tunnel-port 8788]
+                     [--bind 0.0.0.0] [--open] [-h] [-v]
+```
+
+`config.json` (created on first run, `0600`, git-ignored):
+
+```json
+{
+  "token": "82e1de74fed2b41d1446afb536e991bd",
+  "httpPort": 8787,
+  "tunnelPort": 8788,
+  "bind": "0.0.0.0",
+  "routes": [
+    { "android": 1001, "host": "127.0.0.1", "target": 1001, "name": "localhost:1001" }
+  ]
+}
+```
+
+HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/status` | server info, routes, connected phones, listener state |
+| GET | `/api/ports` | TCP ports listening on the PC, with process names |
+| GET | `/api/events` | recent activity log |
+| POST | `/api/routes` | add `{android, host, target, name}` |
+| POST | `/api/routes/auto` | add a route on the next free Android port |
+| POST | `/api/routes/mirror` | add `{from, to}` mirror routes |
+| PATCH/DELETE | `/api/routes/:android` | edit or remove a route |
+| POST | `/api/events/clear` | clear the log |
+| POST | `/api/clients/:id/disconnect` | drop a phone (it reconnects) |
+
+## Security
+
+- Every tunnel and API request needs the token; comparisons are constant-time and the token is
+  regenerated only if you delete `config.json`.
+- The tunnel is a raw TCP relay, so **whatever the route points at is reachable by anyone
+  holding the token**. Keep routes pointed at `127.0.0.1`, and treat the token like a password.
+- Bind is `0.0.0.0` by default (that is what makes the phone able to connect). Use
+  `--bind 127.0.0.1` when you only want a locally running client.
+- Prefer a trusted Private network; the firewall script only opens Private/Domain profiles by
+  default. On hostile Wi-Fi, put the PC behind a VPN or SSH tunnel instead.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Dashboard loads but phone says `cannot connect` | run the firewall script; make sure the Wi-Fi is a Private network and the router does not isolate clients |
+| `connection rejected: invalid token` | token in `~/.config/rlh/config.json` is stale — re-run the installer |
+| `cannot listen on 127.0.0.1:1001` | another app on the phone owns that port; pick a different Android port |
+| Phone shows `listening`, but the request fails instantly | nothing is listening on the PC target port — check the route's target |
+| `EADDRINUSE` on the PC at startup | change `httpPort`/`tunnelPort` in `config.json` |
+| Tunnel drops when the screen sleeps | run `termux-wake-lock`, and allow Termux to run in the background |
+
+## Verify without a phone
+
+The Termux client runs fine on the PC against a throwaway loopback alias:
+
+```bash
+node -e "require('http').createServer((q,s)=>s.end('hello\n')).listen(1001,'127.0.0.1')"
+node server/index.js
+python termux/client.py --host 127.0.0.1 --port 8788 --token <token> --bind 127.0.0.2
+curl http://127.0.0.2:1001/    # -> hello
+```
+
+`--bind 127.0.0.2` stands in for "the phone's loopback", so the fake service on the PC keeps
+`127.0.0.1:1001` to itself.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
