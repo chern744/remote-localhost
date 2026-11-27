@@ -1,1 +1,7 @@
-.publish/
+node_modules/
+config.json
+config.json.tmp
+*.log
+.DS_Store
+__pycache__/
+*.pyc
