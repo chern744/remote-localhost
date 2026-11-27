@@ -30,6 +30,23 @@ usage() {
   sed -n '2,17p' "$0" 2>/dev/null || true
 }
 
+# Accept "host", "host:port" or "http://host:port/" and keep just the host: the
+# tunnel port comes from --port, the dashboard port from --http-port.
+normalize_host() {
+  _h=$(printf '%s' "$1" | tr -d '[:space:]')
+  case "$_h" in
+    http://*|https://*|tcp://*) _h=${_h#*://} ;;
+  esac
+  _h=${_h%%/*}
+  if [ "$(printf '%s' "$_h" | tr -cd ':' | wc -c | tr -d ' ')" -eq 1 ]; then
+    case "$_h" in
+      *:[0-9]*) _h=${_h%%:*} ;;
+      *:) _h=${_h%:} ;;
+    esac
+  fi
+  printf '%s' "$_h"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --host)
@@ -70,6 +87,9 @@ if [ -z "${PREFIX:-}" ] || [ ! -d "${PREFIX:-/nonexistent}" ]; then
   die "this installer must run inside Termux (PREFIX is not set)"
 fi
 
+HOST_INPUT=$RLH_HOST
+RLH_HOST=$(normalize_host "$RLH_HOST")
+
 if [ -z "$RLH_HOST" ] || [ -z "$RLH_TOKEN" ]; then
   die "--host and --token are required (or run the one-liner from the dashboard)"
 fi
@@ -82,6 +102,9 @@ echo ""
 echo "  Remote Localhost - Termux setup"
 echo "  -------------------------------"
 echo "  server  $RLH_HOST (tunnel $RLH_TUNNEL_PORT, dashboard $RLH_HTTP_PORT)"
+if [ "$HOST_INPUT" != "$RLH_HOST" ]; then
+  echo "  note    read host '$RLH_HOST' from '$HOST_INPUT'"
+fi
 echo ""
 
 if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then

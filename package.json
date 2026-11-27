@@ -1,6 +1,6 @@
 {
   "name": "remote-localhost",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Expose this PC's localhost to Android/Termux on ports 1001, 1002, 1003, ...",
   "type": "module",

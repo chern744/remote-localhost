@@ -186,6 +186,7 @@ HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
 | Phone shows `listening`, but the request fails instantly | nothing is listening on the PC target port — check the route's target |
 | `EADDRINUSE` on the PC at startup | change `httpPort`/`tunnelPort` in `config.json` |
 | Tunnel drops when the screen sleeps | run `termux-wake-lock`, and allow Termux to run in the background |
+| `cannot connect: [Errno 7] No address associated with hostname` | the host string has a stray `:port` or trailing `:` (often from pasting `ip:8787`); pass just the IP — `--host 192.168.1.105 --port 8788`. Current clients strip `http://`, `host:port` and a trailing `:` themselves |
 
 ## Verify without a phone
 
@@ -200,6 +201,12 @@ curl http://127.0.0.2:1001/    # -> hello
 
 `--bind 127.0.0.2` stands in for "the phone's loopback", so the fake service on the PC keeps
 `127.0.0.1:1001` to itself.
+
+Host parsing and route specs have unit tests (no server needed):
+
+```bash
+python -m unittest termux.test_client -v
+```
 
 ## License
 
