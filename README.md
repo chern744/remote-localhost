@@ -56,6 +56,15 @@ The first run creates `config.json` with a random token and routes `1001 → 100
 powershell -ExecutionPolicy Bypass -File .\scripts\windows-firewall.ps1
 ```
 
+Windows classifies most Wi-Fi as *Public*, and rules scoped to Private/Domain do nothing there.
+Check first, then pick one fix:
+
+```powershell
+.\scripts\windows-firewall.ps1 -Status          # no changes, no admin needed
+.\scripts\windows-firewall.ps1 -IncludePublic   # allow the local subnet on Public Wi-Fi
+.\scripts\windows-firewall.ps1 -SetPrivate      # or mark this Wi-Fi as Private instead
+```
+
 **3. Install the client on the phone** — copy the one-liner from the dashboard's
 *Connect from Termux* panel, or run:
 
@@ -173,14 +182,17 @@ HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
   holding the token**. Keep routes pointed at `127.0.0.1`, and treat the token like a password.
 - Bind is `0.0.0.0` by default (that is what makes the phone able to connect). Use
   `--bind 127.0.0.1` when you only want a locally running client.
-- Prefer a trusted Private network; the firewall script only opens Private/Domain profiles by
-  default. On hostile Wi-Fi, put the PC behind a VPN or SSH tunnel instead.
+- Prefer a trusted network. The firewall script opens Private/Domain profiles for any source, and
+  the Public profile only for `LocalSubnet` (or one address via `-PublicRemoteAddress`). On
+  hostile Wi-Fi, put the PC behind a VPN or SSH tunnel instead.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| Dashboard loads but phone says `cannot connect` | run the firewall script; make sure the Wi-Fi is a Private network and the router does not isolate clients |
+| Dashboard loads but phone says `cannot connect` | run `.\scripts\windows-firewall.ps1 -Status`; if the Wi-Fi is Public, add `-IncludePublic`. Also make sure the router does not isolate wireless clients |
+| Phone cannot connect at all, server console shows nothing | the server is not running (its window was closed) — check `netstat -ano \| findstr :8788`, restart `start-server.cmd` |
+| Phone's IP is on another subnet than the PC | the firewall rule only covers `LocalSubnet`; pass the phone's address, e.g. `-IncludePublic -PublicRemoteAddress 10.0.0.23` |
 | `connection rejected: invalid token` | token in `~/.config/rlh/config.json` is stale — re-run the installer |
 | `cannot listen on 127.0.0.1:1001` | another app on the phone owns that port; pick a different Android port |
 | Phone shows `listening`, but the request fails instantly | nothing is listening on the PC target port — check the route's target |
