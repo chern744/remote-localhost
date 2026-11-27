@@ -193,6 +193,7 @@ async function main() {
   console.log('  ─────────────────────────────────────────────');
   console.log(`  Dashboard  ${dashboard}`);
   console.log(`  Tunnel     ${host}:${config.tunnelPort}`);
+  console.log(`  WebSocket  ws(s)://${host}:${config.httpPort}/tunnel`);
   console.log(`  Config     ${configPath}`);
   console.log(`  Token      ${config.token}`);
   if (created) {

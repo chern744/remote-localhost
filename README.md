@@ -14,6 +14,13 @@ Why this shape: Android refuses to open listening sockets on public interfaces f
 apps, but `127.0.0.1` is fair game — so the phone keeps its loopback ports and the PC does the
 dialling. That also means the phone never needs the target service to be exposed on the LAN.
 
+The same tunnel can travel two ways, and the client picks automatically from what you give it:
+
+| Transport | Phone command | Needs |
+| --- | --- | --- |
+| TCP (default) | `rlh` | same Wi-Fi, port 8788 reachable |
+| WebSocket | `rlh --url "wss://host/tunnel?token=…"` | only HTTPS; works on mobile data — see [Cloudflare](#reach-it-from-another-network-wss) |
+
 The project ships as two repositories:
 
 | Repository | Contents | Who needs it |
@@ -25,7 +32,8 @@ The project ships as two repositories:
 
 - **PC:** Node.js 18+ (`node --version`)
 - **Phone:** Termux (F-Droid or GitHub build) with Python 3 — `pkg install python`
-- PC and phone on the same Wi-Fi / LAN
+- PC and phone on the same Wi-Fi / LAN — or [Cloudflare](#reach-it-from-another-network-wss)
+  (optional `cloudflared.exe`) when they are not
 
 ## Quick start
 
@@ -105,6 +113,56 @@ Expected output:
 
 Now, **on the phone**, any app can hit `http://127.0.0.1:1001/` and reach the PC's localhost:1001.
 
+## Reach it from another network (WSS)
+
+The TCP tunnel needs the phone and the PC on the same network — no mobile data, no client-isolated
+guest Wi-Fi, no CGNAT. In those cases put the server behind Cloudflare: the same tunnel frames then
+travel inside a WebSocket over HTTPS on port 443, which every network allows.
+
+**1. Get `cloudflared.exe`** from
+[the releases page](https://github.com/cloudflare/cloudflared/releases/latest) and drop it next to
+`start-server.cmd`.
+
+**2. Start the tunnel** in a second window (keep it running with the server):
+
+```bat
+start-cloudflare.cmd
+```
+
+It prints the public hostname and the exact phone command:
+
+```
+  Public URL   https://hopes-mothers-metals-means.trycloudflare.com
+
+  On the phone (works on mobile data, no LAN needed):
+    rlh --url "wss://hopes-mothers-metals-means.trycloudflare.com/tunnel?token=…"
+```
+
+**3. Point the phone at it.** Run the command above, or install through the tunnel so the URL is
+saved in `~/.config/rlh/config.json` (the installer then uses the WSS URL instead of host/port):
+
+```bash
+curl -fsSL "https://<tunnel-host>/install.sh?token=<token>" | bash
+rlh --check
+```
+
+The dashboard shows the same command under *Through Cloudflare* while the tunnel is up, and
+`node scripts/cloudflare.js --help` lists the launcher options (`--port`, `--binary`).
+
+Notes:
+
+- Quick tunnels need no account, but the hostname is random, changes on every restart, and has no
+  uptime guarantee. For a stable address, create a named tunnel with your own domain pointing at
+  `http://localhost:8787` — the WSS path (`/tunnel`) is identical.
+- The token still gates the tunnel and the API, but the dashboard page itself is public to anyone
+  who knows the hostname. Put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/)
+  in front of it if that matters.
+- Everything is proxied through Cloudflare's edge twice, so throughput is upload-bandwidth bound
+  (a 5 MB transfer measured ~575 KB/s on a home connection) and latency is a round trip away.
+  The client's 15 s heartbeat keeps the WebSocket alive; it reconnects on its own after a drop.
+- `ws://` works on the LAN as well — `rlh --url "ws://192.168.1.105:8787/tunnel?token=…"` — handy
+  when 8788 is blocked but the dashboard port is not.
+
 ## Routes
 
 A route is `android port → host:port on the PC`. Manage them in the dashboard
@@ -123,6 +181,8 @@ client overrides it when you want a one-off mapping.
 rlh [options]
 
   --host <host>            server host or IP (from config)
+  --url <ws-url>           WebSocket tunnel instead of host/port, e.g.
+                           "wss://host/tunnel?token=…" (Cloudflare, any HTTPS proxy)
   --port <port>            tunnel port, default 8788
   --token <token>          auth token (from config)
   --config <file>          default ~/.config/rlh/config.json
@@ -159,6 +219,10 @@ node server/index.js [--config <file>] [--http-port 8787] [--tunnel-port 8788]
   ]
 }
 ```
+
+Three listeners: the dashboard on `httpPort`, the raw TCP tunnel on `tunnelPort`, and a WebSocket
+endpoint on `httpPort` at `/tunnel` (HTTP `Upgrade`), so a proxy such as Cloudflare or nginx can
+forward the tunnel over TLS. Frame handling lives in `server/ws.js` — no dependencies.
 
 HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
 
@@ -199,6 +263,10 @@ HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
 | `EADDRINUSE` on the PC at startup | change `httpPort`/`tunnelPort` in `config.json` |
 | Tunnel drops when the screen sleeps | run `termux-wake-lock`, and allow Termux to run in the background |
 | `cannot connect: [Errno 7] No address associated with hostname` | the host string has a stray `:port` or trailing `:` (often from pasting `ip:8787`); pass just the IP — `--host 192.168.1.105 --port 8788`. Current clients strip `http://`, `host:port` and a trailing `:` themselves |
+| `connection rejected: the server rejected the WebSocket upgrade` | wrong token, or the proxy does not forward `/tunnel`; check that the URL still matches the running quick tunnel |
+| `cloudflared.exe is missing` from `start-cloudflare.cmd` | download it from the releases page next to `start-server.cmd`, or point at it: `node scripts\cloudflare.js --binary "C:\tools\cloudflared.exe"` |
+| Dashboard shows a `Public:` URL but the phone still fails | the quick tunnel restarted and the hostname changed — copy the fresh `rlh --url …` from the dashboard, or reinstall over the new URL |
+| WSS drops after a while, then reconnects | quick tunnels and home routers drop idle paths and the PC may sleep; keep both console windows open and disable sleep. The client retries on its own |
 
 ## Verify without a phone
 
@@ -213,6 +281,15 @@ curl http://127.0.0.2:1001/    # -> hello
 
 `--bind 127.0.0.2` stands in for "the phone's loopback", so the fake service on the PC keeps
 `127.0.0.1:1001` to itself.
+
+The WebSocket transport can be exercised the same way — no Cloudflare needed:
+
+```bash
+python termux/client.py --url "ws://127.0.0.1:8787/tunnel?token=<token>" --bind 127.0.0.2 --check
+```
+
+`../scripts/cloudflare.js` is what `start-cloudflare.cmd` runs; it only needs `cloudflared` and
+picks up `httpPort`/`token` from `config.json`.
 
 Host parsing and route specs have unit tests (no server needed):
 

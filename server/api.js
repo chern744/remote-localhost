@@ -5,6 +5,10 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { listLocalPorts } from './discovery.js';
 import { lanAddress } from './config.js';
+import { upgradeToWebSocket } from './ws.js';
+
+/** WebSocket endpoint that carries the same tunnel protocol over HTTPS/WSS. */
+const WS_PATH = '/tunnel';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -51,6 +55,44 @@ export function createApiServer(ctx) {
     const b = crypto.createHash('sha256').update(config.token).digest();
     return crypto.timingSafeEqual(a, b);
   }
+
+  // The tunnel can also ride on a WebSocket, which is what makes it reachable
+  // through an HTTPS tunnel (Cloudflare, ngrok, any TLS reverse proxy).
+  server.on('upgrade', (req, socket, head) => {
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (url.pathname !== WS_PATH) {
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      setTimeout(() => socket.destroy(), 500).unref?.();
+      return;
+    }
+    if (!authorized(req, url)) {
+      events.add('warn', 'Rejected a WebSocket tunnel client: invalid token');
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      setTimeout(() => socket.destroy(), 500).unref?.();
+      return;
+    }
+
+    const remote = String(
+      req.headers['cf-connecting-ip'] ||
+        req.headers['x-real-ip'] ||
+        req.headers['x-forwarded-for'] ||
+        socket.remoteAddress ||
+        'unknown',
+    )
+      .split(',')[0]
+      .trim();
+
+    const stream = upgradeToWebSocket(req, socket, head, { remote });
+    if (!stream) return;
+    events.add('info', `WebSocket tunnel client from ${remote}`);
+    tunnel.attachStream(stream, { remote, transport: 'ws' });
+  });
 
   async function handle(req, res) {
     setSecurityHeaders(res);
@@ -205,6 +247,27 @@ export function createApiServer(ctx) {
     throw new HttpError(404, 'not found');
   }
 
+  /** Read the tunnel URL that scripts/cloudflare.js leaves behind. */
+  function cloudflareUrl() {
+    let data;
+    try {
+      data = JSON.parse(fs.readFileSync(path.join(rootDir, '.cloudflare-url.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+    if (!data || typeof data.url !== 'string' || !data.url.startsWith('https://')) return null;
+    if (Date.now() - Number(data.startedAt || 0) > 24 * 60 * 60 * 1000) return null;
+    // A killed launcher leaves the file behind; the pid tells us it is stale.
+    if (Number.isInteger(data.pid)) {
+      try {
+        process.kill(data.pid, 0);
+      } catch {
+        return null;
+      }
+    }
+    return data.url.replace(/\/+$/, '');
+  }
+
   function buildStatus() {
     return {
       server: {
@@ -215,6 +278,7 @@ export function createApiServer(ctx) {
         httpPort: config.httpPort,
         tunnelPort: config.tunnelPort,
         lanIp: lanAddress(),
+        publicUrl: cloudflareUrl(),
         startedAt,
         uptime: Math.max(0, (Date.now() - startedAt) / 1000),
       },
@@ -269,13 +333,26 @@ export function createApiServer(ctx) {
       host = lanAddress();
     }
 
-    const prelude = [
-      `RLH_HOST="${shellSafe(host)}"`,
-      `RLH_TOKEN="${shellSafe(config.token)}"`,
-      `RLH_TUNNEL_PORT="${config.tunnelPort}"`,
-      `RLH_HTTP_PORT="${config.httpPort}"`,
-      '',
-    ].join('\n');
+    // Behind Cloudflare (or any HTTPS proxy) the phone must use the WebSocket
+    // URL: the tunnel port is not reachable and the hostname is not the PC.
+    const proxied = Boolean(
+      req.headers['x-forwarded-host'] || req.headers['cf-connecting-ip'] || req.headers['x-forwarded-proto'],
+    );
+    let prelude;
+    if (proxied) {
+      const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+      const wsScheme = proto === 'http' ? 'ws' : 'wss';
+      const wsUrl = `${wsScheme}://${host}/tunnel?token=${config.token}`;
+      prelude = [`RLH_URL="${shellSafe(wsUrl)}"`, `RLH_TOKEN="${shellSafe(config.token)}"`, ''].join('\n');
+    } else {
+      prelude = [
+        `RLH_HOST="${shellSafe(host)}"`,
+        `RLH_TOKEN="${shellSafe(config.token)}"`,
+        `RLH_TUNNEL_PORT="${config.tunnelPort}"`,
+        `RLH_HTTP_PORT="${config.httpPort}"`,
+        '',
+      ].join('\n');
+    }
 
     res.writeHead(200, {
       'content-type': 'text/x-shellscript; charset=utf-8',

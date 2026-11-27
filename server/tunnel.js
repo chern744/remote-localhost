@@ -51,6 +51,14 @@ export class TunnelServer extends EventEmitter {
     });
   }
 
+  /**
+   * Adopt an already-established stream (a WebSocket from the HTTP server) as a
+   * tunnel client. Same protocol, different carrier.
+   */
+  attachStream(stream, meta = {}) {
+    return new TunnelClient(this, stream, meta);
+  }
+
   setRoutes(routes) {
     this.routes = routes;
     const frame = encodeJson(TYPE.ROUTES, 0, { routes });
@@ -80,11 +88,12 @@ export class TunnelServer extends EventEmitter {
 }
 
 class TunnelClient {
-  constructor(server, socket) {
+  constructor(server, socket, meta = {}) {
     this.server = server;
     this.socket = socket;
     this.id = crypto.randomBytes(3).toString('hex');
-    this.remote = `${socket.remoteAddress || '?'}:${socket.remotePort || 0}`;
+    this.transport = meta.transport || socket.transport || 'tcp';
+    this.remote = meta.remote || `${socket.remoteAddress || '?'}:${socket.remotePort || 0}`;
     this.connectedAt = Date.now();
     this.lastSeen = Date.now();
     this.device = { name: 'unknown', platform: 'unknown' };
@@ -123,6 +132,7 @@ class TunnelClient {
       name: this.device.name,
       platform: this.device.platform,
       remote: this.remote,
+      transport: this.transport,
       connectedAt: this.connectedAt,
       channels: this.channels.size,
       bytesIn: this.bytesIn,
@@ -273,7 +283,10 @@ class TunnelClient {
         heartbeat: HEARTBEAT_MS / 1000,
       }),
     );
-    this.server.log('success', `Client connected: ${this.device.name} (${this.remote})`);
+    this.server.log(
+      'success',
+      `Client connected: ${this.device.name} (${this.remote}, ${this.transport})`,
+    );
     this.server.emit('client-connected', this.info());
   }
 
@@ -353,11 +366,15 @@ class TunnelClient {
 
     if (this.registered) {
       this.server.clients.delete(this.id);
-      this.server.log('warn', `Client disconnected: ${this.device.name} (${this.remote}) — ${reason}`);
+      this.server.log(
+        'warn',
+        `Client disconnected: ${this.device.name} (${this.remote}, ${this.transport}) — ${reason}`,
+      );
       this.server.emit('client-disconnected', {
         id: this.id,
         name: this.device.name,
         remote: this.remote,
+        transport: this.transport,
         reason,
       });
     }

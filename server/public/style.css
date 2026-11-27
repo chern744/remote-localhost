@@ -316,6 +316,7 @@ input:focus, .input:focus { border-color: rgba(61, 220, 151, 0.55); box-shadow: 
 .filter { margin-top: 2px; }
 
 .setup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.setup-wide { grid-column: 1 / -1; }
 
 .cmd {
   display: flex;

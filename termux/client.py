@@ -11,15 +11,19 @@ Standard library only. Python 3.8+.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import queue
 import signal
 import socket
+import ssl
 import struct
 import sys
 import threading
 import time
+import urllib.parse
 
 VERSION = "1.0.1"
 PROTOCOL_VERSION = 1
@@ -197,6 +201,282 @@ def platform_name():
     if sys.platform.startswith("linux") and "ANDROID_ROOT" in os.environ:
         return "android"
     return sys.platform
+
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WS_CONT, WS_TEXT, WS_BINARY, WS_CLOSE, WS_PING, WS_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
+WS_MAX_FRAME = 8 * 1024 * 1024
+
+
+def parse_ws_url(value):
+    """Turn ws://, wss://, http:// or https:// into connection details."""
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("empty tunnel URL")
+    if "://" not in text:
+        text = "wss://" + text
+    parts = urllib.parse.urlsplit(text)
+    scheme = parts.scheme.lower()
+    if scheme not in ("ws", "wss", "http", "https"):
+        raise ValueError(f"unsupported scheme {scheme!r}: use ws://, wss://, http:// or https://")
+    host = parts.hostname or ""
+    if not host:
+        raise ValueError("the tunnel URL has no host name")
+    tls = scheme in ("wss", "https")
+    try:
+        port = parts.port or (443 if tls else 80)
+    except ValueError as exc:
+        raise ValueError(f"invalid port in {value!r}") from exc
+    path_only = parts.path or "/tunnel"
+    path = f"{path_only}?{parts.query}" if parts.query else path_only
+    label = f"{'wss' if tls else 'ws'}://{host}"
+    if parts.port:
+        label = f"{label}:{parts.port}"
+    return {
+        "tls": tls,
+        "host": host,
+        "port": port,
+        "path": path,
+        "label": label,
+        "display": label + path_only,
+        "original": text,
+    }
+
+
+def build_ws_frame(opcode, payload, mask=False):
+    length = len(payload)
+    header = bytearray()
+    header.append(0x80 | opcode)
+    mask_bit = 0x80 if mask else 0
+    if length < 126:
+        header.append(mask_bit | length)
+    elif length < 65536:
+        header.append(mask_bit | 126)
+        header.extend(struct.pack(">H", length))
+    else:
+        header.append(mask_bit | 127)
+        header.extend(struct.pack(">Q", length))
+    if not mask:
+        return bytes(header) + bytes(payload)
+    key = os.urandom(4)
+    header.extend(key)
+    masked = bytearray(payload)
+    for index in range(length):
+        masked[index] ^= key[index & 3]
+    return bytes(header) + bytes(masked)
+
+
+class WebSocketTransport:
+    """Byte stream over a WebSocket, so the tunnel can run over HTTPS/WSS.
+
+    It exposes the same handful of socket methods the rest of the client uses
+    (sendall / recv / settimeout / shutdown / close), so FrameReader and
+    send_frame work unchanged.
+    """
+
+    def __init__(self, sock, label):
+        self.sock = sock
+        self.label = label
+        self.rx = bytearray()
+        self.net = bytearray()
+        self.tx_lock = threading.Lock()
+        self.eof = False
+        self.closed = False
+
+    # -- setup -----------------------------------------------------------
+
+    @classmethod
+    def connect(cls, url, token=None, timeout=CONNECT_TIMEOUT):
+        target = parse_ws_url(url)
+        path = target["path"]
+        if token and "token=" not in path:
+            separator = "&" if "?" in path else "?"
+            path = f"{path}{separator}token={urllib.parse.quote(token, safe='')}"
+
+        try:
+            raw = socket.create_connection((target["host"], target["port"]), timeout=timeout)
+        except socket.gaierror as exc:
+            raise ConnectionError(
+                f"cannot resolve {target['host']!r} ({exc.strerror or exc}). "
+                "Check the tunnel URL and the phone's internet connection"
+            ) from exc
+        except OSError as exc:
+            detail = exc.strerror or str(exc)
+            raise ConnectionError(f"cannot reach {target['label']} ({detail})") from exc
+
+        if target["tls"]:
+            context = ssl.create_default_context()
+            try:
+                raw = context.wrap_socket(raw, server_hostname=target["host"])
+            except ssl.SSLError as exc:
+                try:
+                    raw.close()
+                except OSError:
+                    pass
+                raise ConnectionError(
+                    f"TLS handshake with {target['host']} failed ({exc})"
+                ) from exc
+
+        transport = cls(raw, target["label"])
+        try:
+            transport._handshake(target, path)
+        except BaseException:
+            transport.close()
+            raise
+        return transport
+
+    def _handshake(self, target, path):
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        default_port = 443 if target["tls"] else 80
+        host_header = (
+            target["host"]
+            if target["port"] == default_port
+            else f"{target['host']}:{target['port']}"
+        )
+        request = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host_header}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            f"User-Agent: rlh/{VERSION}\r\n"
+            "\r\n"
+        )
+        self.sock.sendall(request.encode("latin-1"))
+        header = self._read_until(b"\r\n\r\n").decode("latin-1", "replace")
+        lines = header.split("\r\n")
+        status = lines[0] if lines else ""
+        padded = f"{status} "
+        if " 101 " not in padded:
+            if " 401 " in padded or " 403 " in padded:
+                raise AuthError(
+                    "the server rejected the WebSocket upgrade "
+                    "(wrong token, or the /tunnel path is not proxied)"
+                )
+            raise ConnectionError(f"WebSocket upgrade failed: {status.strip() or 'no response'}")
+
+        expected = base64.b64encode(
+            hashlib.sha1((key + WS_GUID).encode("ascii")).digest()
+        ).decode("ascii")
+        accept = ""
+        for line in lines[1:]:
+            name, _, value = line.partition(":")
+            if name.strip().lower() == "sec-websocket-accept":
+                accept = value.strip()
+        if accept and accept != expected:
+            raise ProtocolError("the server sent an invalid Sec-WebSocket-Accept header")
+
+    # -- socket surface --------------------------------------------------
+
+    def settimeout(self, value):
+        self.sock.settimeout(value)
+
+    def sendall(self, data):
+        self._send_frame(WS_BINARY, bytes(data))
+
+    def recv(self, size):
+        while not self.rx:
+            if self.eof:
+                return b""
+            self._pump()
+        if not size or size >= len(self.rx):
+            out = bytes(self.rx)
+            self.rx.clear()
+            return out
+        out = bytes(self.rx[:size])
+        del self.rx[:size]
+        return out
+
+    def shutdown(self, how=socket.SHUT_RDWR):
+        self.eof = True
+        try:
+            self.sock.shutdown(how)
+        except OSError:
+            pass
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.eof = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    # -- framing ---------------------------------------------------------
+
+    def _send_frame(self, opcode, payload):
+        frame = build_ws_frame(opcode, payload, mask=True)
+        with self.tx_lock:
+            if self.closed:
+                raise OSError("websocket is closed")
+            self.sock.sendall(frame)
+
+    def _pump(self):
+        opcode, payload = self._read_frame()
+        if opcode == WS_PING:
+            try:
+                self._send_frame(WS_PONG, payload)
+            except OSError:
+                self.eof = True
+            return
+        if opcode == WS_PONG:
+            return
+        if opcode == WS_CLOSE:
+            self.eof = True
+            try:
+                self._send_frame(WS_CLOSE, b"")
+            except OSError:
+                pass
+            return
+        if payload:
+            self.rx.extend(payload)
+
+    def _read_frame(self):
+        first = self._take(1)[0]
+        second = self._take(1)[0]
+        opcode = first & 0x0F
+        masked = bool(second & 0x80)
+        length = second & 0x7F
+        if length == 126:
+            length = struct.unpack(">H", self._take(2))[0]
+        elif length == 127:
+            length = struct.unpack(">Q", self._take(8))[0]
+        if length > WS_MAX_FRAME:
+            raise ProtocolError(f"server sent an oversized websocket frame ({length} bytes)")
+        mask = self._take(4) if masked else b""
+        payload = bytearray(self._take(length)) if length else bytearray()
+        if masked:
+            for index in range(length):
+                payload[index] ^= mask[index & 3]
+        return opcode, bytes(payload)
+
+    def _take(self, size):
+        while len(self.net) < size:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("server closed the websocket")
+            self.net.extend(chunk)
+        out = bytes(self.net[:size])
+        del self.net[:size]
+        return out
+
+    def _read_until(self, marker):
+        while True:
+            index = self.net.find(marker)
+            if index >= 0:
+                end = index + len(marker)
+                out = bytes(self.net[:end])
+                del self.net[:end]
+                return out
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("server closed the socket during the websocket handshake")
+            self.net.extend(chunk)
+            if len(self.net) > 64 * 1024:
+                raise ProtocolError("oversized websocket handshake response")
 
 
 class Channel:
@@ -502,7 +782,7 @@ class Tunnel:
             self._connect()
             server = self.welcome.get("server") or {}
             self.log.ok(
-                f"connected to {self.opts.host}:{self.opts.port} "
+                f"connected to {self._endpoint()} "
                 f"({server.get('name', 'server')}, {server.get('platform', '?')})"
             )
             routes = (
@@ -528,26 +808,19 @@ class Tunnel:
         finally:
             self._teardown()
 
+    def _endpoint(self):
+        display = getattr(self.opts, "url_display", None)
+        if display:
+            return display
+        return f"{self.opts.host}:{self.opts.port}"
+
     def _connect(self):
-        self.log.dim(f"connecting to {self.opts.host}:{self.opts.port} ...")
-        try:
-            sock = socket.create_connection(
-                (self.opts.host, self.opts.port), timeout=CONNECT_TIMEOUT
-            )
-        except socket.gaierror as exc:
-            raise ConnectionError(
-                f"cannot resolve {self.opts.host!r} ({exc.strerror or exc}). "
-                f"Pass just the host or IP, for example --host 192.168.1.105 --port 8788"
-            ) from exc
-        except OSError as exc:
-            detail = exc.strerror or str(exc)
-            raise ConnectionError(
-                f"cannot reach {self.opts.host}:{self.opts.port} ({detail}). "
-                f"Check that the PC server is running and that its firewall allows "
-                f"port {self.opts.port}"
-            ) from exc
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(HANDSHAKE_TIMEOUT)
+        if getattr(self.opts, "url", None):
+            sock = self._connect_websocket()
+        else:
+            sock = self._connect_tcp()
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(HANDSHAKE_TIMEOUT)
         reader = FrameReader(sock)
         try:
             send_frame(
@@ -594,12 +867,44 @@ class Tunnel:
         self.generation += 1
         self.last_rx = time.monotonic()
 
+    def _connect_tcp(self):
+        self.log.dim(f"connecting to {self.opts.host}:{self.opts.port} ...")
+        try:
+            return socket.create_connection(
+                (self.opts.host, self.opts.port), timeout=CONNECT_TIMEOUT
+            )
+        except socket.gaierror as exc:
+            raise ConnectionError(
+                f"cannot resolve {self.opts.host!r} ({exc.strerror or exc}). "
+                f"Pass just the host or IP, for example --host 192.168.1.105 --port 8788"
+            ) from exc
+        except OSError as exc:
+            detail = exc.strerror or str(exc)
+            raise ConnectionError(
+                f"cannot reach {self.opts.host}:{self.opts.port} ({detail}). "
+                f"Check that the PC server is running and that its firewall allows "
+                f"port {self.opts.port}"
+            ) from exc
+
+    def _connect_websocket(self):
+        self.log.dim(f"connecting to {self._endpoint()} ...")
+        try:
+            sock = WebSocketTransport.connect(
+                self.opts.url, token=self.opts.token, timeout=CONNECT_TIMEOUT
+            )
+        except AuthError:
+            raise
+        except (ConnectionError, ProtocolError) as exc:
+            raise ConnectionError(str(exc)) from exc
+        sock.settimeout(HANDSHAKE_TIMEOUT)
+        return sock
+
     def _announce(self):
         server = self.welcome.get("server") or {}
         name = server.get("name") or "server"
         platform = server.get("platform") or "?"
         self.log.ok(
-            f"connected to {self.opts.host}:{self.opts.port} ({name}, {platform})"
+            f"connected to {self._endpoint()} ({name}, {platform})"
         )
         routes = (
             self.override_routes
@@ -885,6 +1190,13 @@ def build_parser():
         "--host",
         help="server host or IP; host:port and URLs are accepted (e.g. 192.168.1.105)",
     )
+    parser.add_argument(
+        "--url",
+        help=(
+            "tunnel URL for HTTPS tunnels such as Cloudflare "
+            "(wss://name.trycloudflare.com/tunnel?token=...); replaces --host/--port"
+        ),
+    )
     parser.add_argument("--port", type=int, help="tunnel port (default 8788)")
     parser.add_argument("--token", help="authentication token")
     parser.add_argument(
@@ -922,17 +1234,42 @@ def main(argv=None):
     stored = load_config(args.config)
 
     raw_host = args.host if args.host is not None else stored.get("host")
-    try:
-        host, host_port = split_host_port(raw_host)
-    except ValueError as exc:
-        parser.error(str(exc))
+    url_value = args.url or stored.get("url")
+    if not url_value and raw_host and str(raw_host).lower().startswith(("ws://", "wss://")):
+        url_value = str(raw_host)
+        raw_host = None
+
+    ws_target = None
+    if url_value:
+        try:
+            ws_target = parse_ws_url(url_value)
+        except ValueError as exc:
+            parser.error(str(exc))
+        url_value = str(url_value).strip()
 
     token = args.token or stored.get("token")
+    if not token and ws_target:
+        token = (
+            urllib.parse.parse_qs(urllib.parse.urlsplit(ws_target["original"]).query).get(
+                "token", [""]
+            )[0]
+        )
+
     try:
         stored_port = int(stored.get("port") or 8788)
     except (TypeError, ValueError):
         parser.error("the config file has an invalid port")
-    port = args.port or host_port or stored_port
+
+    if ws_target:
+        host = ws_target["host"]
+        host_port = None
+        port = args.port or ws_target["port"]
+    else:
+        try:
+            host, host_port = split_host_port(raw_host)
+        except ValueError as exc:
+            parser.error(str(exc))
+        port = args.port or host_port or stored_port
 
     bind = args.bind or stored.get("bind") or "127.0.0.1"
     name = args.name or stored.get("name") or socket.gethostname()
@@ -963,6 +1300,8 @@ def main(argv=None):
         bind=bind,
         name=name,
         routes=routes,
+        url=url_value or None,
+        url_display=ws_target["display"] if ws_target else None,
         reconnect=not args.no_reconnect,
         verbose=args.verbose,
     )

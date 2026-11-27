@@ -2,8 +2,27 @@ const $ = (selector) => document.querySelector(selector);
 const TOKEN_KEY = 'rlh.token';
 const SYSTEM_KEY = 'rlh.system';
 
+/** Accept ?token=… once (phone on mobile data), then scrub it from the URL bar. */
+function tokenFromUrl() {
+  let url;
+  try {
+    url = new URL(location.href);
+  } catch {
+    return '';
+  }
+  const token = url.searchParams.get('token');
+  if (!token) return '';
+  url.searchParams.delete('token');
+  try {
+    history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    /* history is unavailable on some in-app browsers */
+  }
+  return token;
+}
+
 const state = {
-  token: localStorage.getItem(TOKEN_KEY) || '',
+  token: tokenFromUrl() || localStorage.getItem(TOKEN_KEY) || '',
   status: null,
   ports: [],
   events: [],
@@ -116,7 +135,7 @@ function renderHeader() {
   pill.classList.toggle('offline', !online);
   $('#client-text').textContent = online
     ? clients.length === 1
-      ? `${clients[0].name} · ${clients[0].channels} open`
+      ? `${clients[0].name} · ${clients[0].channels} open · ${(clients[0].transport || 'tcp').toUpperCase()}`
       : `${clients.length} phones connected`
     : 'no phone connected';
   $('#disconnect-btn').classList.toggle('hidden', !online);
@@ -242,10 +261,29 @@ function renderSetup() {
   const token = encodeURIComponent(state.token);
   const host = loopback ? server.lanIp : location.hostname;
   const install = `curl -fsSL "${base}/install.sh?token=${token}" | bash`;
-  const manual = `curl -fsSL "${base}/client.py" -o rlh-client.py\npython rlh-client.py --host ${host} --port ${server.tunnelPort} --token ${state.token}`;
+  const download = `curl -fsSL "${base}/client.py" -o rlh-client.py`;
+  // Through the Cloudflare tunnel the TCP port is unreachable: use the WSS URL.
+  const manual =
+    location.protocol === 'https:'
+      ? `${download}\npython rlh-client.py --url "wss://${location.host}/tunnel?token=${token}"`
+      : `${download}\npython rlh-client.py --host ${host} --port ${server.tunnelPort} --token ${state.token}`;
 
   $('#install-cmd').textContent = install;
   $('#manual-cmd').textContent = manual;
+
+  const cloudflareCommand = $('#cloudflare-cmd');
+  if (cloudflareCommand) {
+    const publicUrl = server.publicUrl;
+    if (publicUrl) {
+      const ws = `wss://${publicUrl.replace(/^https?:\/\//, '')}/tunnel?token=${token}`;
+      cloudflareCommand.textContent = `rlh --url "${ws}"`;
+      const hint = $('#cloudflare-state');
+      if (hint) hint.textContent = `Public: ${publicUrl}`;
+    } else {
+      cloudflareCommand.textContent = 'start-cloudflare.cmd';
+    }
+  }
+
   $('#setup-state').textContent = loopback
     ? 'open this page via your LAN IP for the phone commands'
     : server.name;
@@ -448,6 +486,9 @@ function bindEvents() {
   $('#copy-manual').addEventListener('click', () => {
     copyText($('#manual-cmd').textContent, 'Manual command copied');
   });
+  $('#copy-cloudflare')?.addEventListener('click', () => {
+    copyText($('#cloudflare-cmd').textContent, 'Cloudflare command copied');
+  });
   document.querySelectorAll('[data-copy]').forEach((button) => {
     button.addEventListener('click', () => copyText(button.dataset.copy, 'Copied'));
   });
@@ -491,6 +532,13 @@ function boot() {
   if (!state.token) {
     showLogin();
     return;
+  }
+  if (localStorage.getItem(TOKEN_KEY) !== state.token) {
+    try {
+      localStorage.setItem(TOKEN_KEY, state.token);
+    } catch {
+      /* private mode */
+    }
   }
   refresh();
   // Stop polling a background tab; visibilitychange refreshes on return.

@@ -6,9 +6,12 @@
 #
 # Manual:
 #   bash install.sh --host 192.168.1.20 --token <token>
+#   bash install.sh --url "wss://xxx.trycloudflare.com/tunnel?token=<token>"
 #
 # Options:
 #   --host <host>       server host or IP (required unless baked in)
+#   --url <ws-url>      WebSocket tunnel URL instead of --host/--port, for
+#                       Cloudflare or any HTTPS proxy (wss://host/tunnel?token=…)
 #   --token <token>     auth token (required unless baked in)
 #   --port <port>       tunnel port (default 8788)
 #   --http-port <port>  dashboard port used to download the client (default 8787)
@@ -16,6 +19,7 @@
 set -eu
 
 RLH_HOST="${RLH_HOST:-}"
+RLH_URL="${RLH_URL:-}"
 RLH_TOKEN="${RLH_TOKEN:-}"
 RLH_TUNNEL_PORT="${RLH_TUNNEL_PORT:-8788}"
 RLH_HTTP_PORT="${RLH_HTTP_PORT:-8787}"
@@ -27,7 +31,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,17p' "$0" 2>/dev/null || true
+  sed -n '2,18p' "$0" 2>/dev/null || true
 }
 
 # Accept "host", "host:port" or "http://host:port/" and keep just the host: the
@@ -54,12 +58,16 @@ while [ $# -gt 0 ]; do
       RLH_HOST="$2"
       shift 2
       ;;
+    --url)
+      [ $# -ge 2 ] || die "--url needs a value"
+      RLH_URL="$2"
+      shift 2
+      ;;
     --token)
       [ $# -ge 2 ] || die "--token needs a value"
       RLH_TOKEN="$2"
       shift 2
-      ;;
-    --port)
+      ;;    --port)
       [ $# -ge 2 ] || die "--port needs a value"
       RLH_TUNNEL_PORT="$2"
       shift 2
@@ -88,10 +96,33 @@ if [ -z "${PREFIX:-}" ] || [ ! -d "${PREFIX:-/nonexistent}" ]; then
 fi
 
 HOST_INPUT=$RLH_HOST
-RLH_HOST=$(normalize_host "$RLH_HOST")
+RLH_URL=$(printf '%s' "$RLH_URL" | tr -d '[:space:]')
 
-if [ -z "$RLH_HOST" ] || [ -z "$RLH_TOKEN" ]; then
-  die "--host and --token are required (or run the one-liner from the dashboard)"
+# Where to fetch client.py from: the WebSocket URL implies its origin.
+CLIENT_BASE=""
+if [ -n "$RLH_URL" ]; then
+  case "$RLH_URL" in
+    wss://*) CLIENT_BASE="https://${RLH_URL#wss://}" ;;
+    ws://*) CLIENT_BASE="http://${RLH_URL#ws://}" ;;
+    *) die "--url must start with ws:// or wss://" ;;
+  esac
+  CLIENT_BASE=${CLIENT_BASE%%/tunnel*}
+  CLIENT_BASE=${CLIENT_BASE%%\?*}
+  case "$RLH_TOKEN" in
+    "") RLH_TOKEN=$(
+      printf '%s' "$RLH_URL" | sed -n 's/.*[?&]token=\([^&]*\).*/\1/p'
+    ) ;;
+  esac
+else
+  RLH_HOST=$(normalize_host "$RLH_HOST")
+fi
+
+if [ -z "$RLH_TOKEN" ]; then
+  die "--token is required (or run the one-liner from the dashboard)"
+fi
+
+if [ -z "$RLH_URL" ] && [ -z "$RLH_HOST" ]; then
+  die "--host (or --url) is required (or run the one-liner from the dashboard)"
 fi
 
 case "$RLH_TUNNEL_PORT$RLH_HTTP_PORT" in
@@ -101,7 +132,11 @@ esac
 echo ""
 echo "  Remote Localhost - Termux setup"
 echo "  -------------------------------"
-echo "  server  $RLH_HOST (tunnel $RLH_TUNNEL_PORT, dashboard $RLH_HTTP_PORT)"
+if [ -n "$RLH_URL" ]; then
+  echo "  server  ${RLH_URL%%\?*} (websocket tunnel)"
+else
+  echo "  server  $RLH_HOST (tunnel $RLH_TUNNEL_PORT, dashboard $RLH_HTTP_PORT)"
+fi
 if [ "$HOST_INPUT" != "$RLH_HOST" ]; then
   echo "  note    read host '$RLH_HOST' from '$HOST_INPUT'"
 fi
@@ -131,7 +166,12 @@ fi
 
 if [ "$COPIED" -eq 0 ]; then
   echo "Downloading client..."
-  if ! curl -fsSL "http://$RLH_HOST:$RLH_HTTP_PORT/client.py" -o "$TMP"; then
+  if [ -n "$CLIENT_BASE" ]; then
+    if ! curl -fsSL "$CLIENT_BASE/client.py" -o "$TMP"; then
+      rm -f "$TMP"
+      die "could not download client.py from $CLIENT_BASE"
+    fi
+  elif ! curl -fsSL "http://$RLH_HOST:$RLH_HTTP_PORT/client.py" -o "$TMP"; then
     rm -f "$TMP"
     die "could not download client.py - is the server running and reachable?"
   fi
@@ -144,14 +184,18 @@ fi
 
 mv "$TMP" "$DATA_DIR/client.py"
 
-cat > "$CONFIG_DIR/config.json" <<EOF
 {
-  "host": "$RLH_HOST",
-  "port": $RLH_TUNNEL_PORT,
-  "token": "$RLH_TOKEN",
-  "bind": "127.0.0.1"
-}
-EOF
+  echo "{"
+  if [ -n "$RLH_URL" ]; then
+    echo "  \"url\": \"$RLH_URL\","
+  else
+    echo "  \"host\": \"$RLH_HOST\","
+  fi
+  echo "  \"port\": $RLH_TUNNEL_PORT,"
+  echo "  \"token\": \"$RLH_TOKEN\","
+  echo "  \"bind\": \"127.0.0.1\""
+  echo "}"
+} > "$CONFIG_DIR/config.json"
 chmod 600 "$CONFIG_DIR/config.json"
 
 WRAPPER="$PREFIX/bin/rlh"
