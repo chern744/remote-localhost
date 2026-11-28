@@ -151,6 +151,10 @@ rlh --check
 The dashboard shows the same command under *Through Cloudflare* while the tunnel is up, and
 `node scripts/cloudflare.js --help` lists the launcher options (`--port`, `--binary`).
 
+The launcher dials `http://127.0.0.1:<httpPort>`, not `localhost`: on Windows `localhost` resolves
+to `::1` first, and the server listens on IPv4 only, so cloudflared would log
+`dial tcp [::1]:8787: connectex: … actively refused` while the server was up and healthy.
+
 Notes:
 
 - Quick tunnels need no account, but the hostname is random, changes on every restart, and has no
@@ -271,6 +275,7 @@ HTTP API (all under `/api`, send `x-auth-token: <token>` or `?token=<token>`):
 | `cannot connect: [Errno 7] No address associated with hostname` | the host string has a stray `:port` or trailing `:` (often from pasting `ip:8787`); pass just the IP — `--host 192.168.1.105 --port 8788`. Current clients strip `http://`, `host:port` and a trailing `:` themselves |
 | `connection rejected: the server rejected the WebSocket upgrade` | wrong token, or the proxy does not forward `/tunnel`; check that the URL still matches the running quick tunnel |
 | `cloudflared.exe is missing` from `start-cloudflare.cmd` | download it from the releases page next to `start-server.cmd`, or point at it: `node scripts\cloudflare.js --binary "C:\tools\cloudflared.exe"` |
+| cloudflared logs `Unable to reach the origin service … dial tcp [::1]:8787` | either the server window is closed, or the launcher predates the `127.0.0.1` origin fix — restart `start-cloudflare.cmd` so it dials IPv4 instead of `localhost` |
 | Dashboard shows a `Public:` URL but the phone still fails | the quick tunnel restarted and the hostname changed — copy the fresh `rlh --url …` from the dashboard, or reinstall over the new URL |
 | WSS drops after a while, then reconnects | quick tunnels and home routers drop idle paths and the PC may sleep; keep both console windows open and disable sleep. The client retries on its own |
 

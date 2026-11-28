@@ -8,7 +8,7 @@
  *
  * Quick tunnels need no Cloudflare account, but the hostname is random and dies
  * with this process. For something permanent, use a named tunnel and point it at
- * http://localhost:<httpPort>.
+ * http://127.0.0.1:<httpPort>.
  *
  * Usage: node scripts/cloudflare.js [--port 8787] [--binary <path>]
  */
@@ -63,6 +63,15 @@ function findCloudflared(explicit) {
   return 'cloudflared'; // fall back to PATH
 }
 
+function originFor(bind, port) {
+  // cloudflared resolves "localhost" to ::1 first on Windows, and the server
+  // listens on IPv4 only — dial an address the server actually answers on.
+  let host = '127.0.0.1';
+  if (bind === '::' || bind === '::1') host = '[::1]';
+  else if (bind && !['0.0.0.0', '127.0.0.1', 'localhost'].includes(bind)) host = bind;
+  return `http://${host}:${port}`;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -88,7 +97,7 @@ function main() {
 
   const port = Number(args.port) || config.httpPort;
   const binary = findCloudflared(args.binary);
-  const origin = `http://localhost:${port}`;
+  const origin = originFor(config.bind, port);
   console.log(`\n  Starting a Cloudflare quick tunnel to ${origin} …\n`);
 
   const child = spawn(binary, ['tunnel', '--no-autoupdate', '--url', origin], {
