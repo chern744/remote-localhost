@@ -131,17 +131,15 @@ travel inside a WebSocket over HTTPS on port 443, which every network allows.
 start-cloudflare.cmd
 ```
 
-It prints the public hostname and the exact phone command:
+It prints one line — the public hostname — and nothing else:
 
 ```
-  Public URL   https://hopes-mothers-metals-means.trycloudflare.com
-
-  On the phone (works on mobile data, no LAN needed):
-    rlh --url "wss://hopes-mothers-metals-means.trycloudflare.com/tunnel?token=…"
+https://hopes-mothers-metals-means.trycloudflare.com
 ```
 
-**3. Point the phone at it.** Run the command above, or install through the tunnel so the URL is
-saved in `~/.config/rlh/config.json` (the installer then uses the WSS URL instead of host/port):
+**3. Point the phone at it.** Build the phone command from that hostname (the dashboard shows it
+under *Through Cloudflare*), or install through the tunnel so the URL is saved in
+`~/.config/rlh/config.json` (the installer then uses the WSS URL instead of host/port):
 
 ```bash
 curl -fsSL "https://<tunnel-host>/install.sh?token=<token>" | bash

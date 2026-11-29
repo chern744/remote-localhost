@@ -98,7 +98,6 @@ function main() {
   const port = Number(args.port) || config.httpPort;
   const binary = findCloudflared(args.binary);
   const origin = originFor(config.bind, port);
-  console.log(`\n  Starting a Cloudflare quick tunnel to ${origin} …\n`);
 
   const child = spawn(binary, ['tunnel', '--no-autoupdate', '--url', origin], {
     cwd: rootDir,
@@ -106,35 +105,35 @@ function main() {
   });
 
   let announced = false;
+  let tail = '';
   const scan = (chunk, isError) => {
     const text = chunk.toString('utf8');
-    if (isError) process.stderr.write(text);
-    else process.stdout.write(text);
-    if (announced) return;
-    const match = URL_RE.exec(text);
-    if (!match) return;
-    announced = true;
-    const publicUrl = match[0].replace(/\/+$/, '');
-    const wsUrl = `${publicUrl.replace(/^https:/, 'wss:')}/tunnel?token=${encodeURIComponent(config.token)}`;
-    try {
-      fs.writeFileSync(
-        URL_FILE,
-        `${JSON.stringify(
-          { url: publicUrl, wsUrl, port, pid: child.pid ?? null, startedAt: Date.now() },
-          null,
-          2,
-        )}\n`,
-      );
-    } catch {
-      /* the dashboard just will not see it */
+    if (!announced) {
+      tail = (tail + text).slice(-4096);
+      const match = URL_RE.exec(tail);
+      if (match) {
+        announced = true;
+        const publicUrl = match[0].replace(/\/+$/, '');
+        const wsUrl = `${publicUrl.replace(/^https:/, 'wss:')}/tunnel?token=${encodeURIComponent(config.token)}`;
+        try {
+          fs.writeFileSync(
+            URL_FILE,
+            `${JSON.stringify(
+              { url: publicUrl, wsUrl, port, pid: child.pid ?? null, startedAt: Date.now() },
+              null,
+              2,
+            )}\n`,
+          );
+        } catch {
+          /* the dashboard just will not see it */
+        }
+        console.log(publicUrl);
+      }
     }
-    console.log('\n  ─────────────────────────────────────────────────────────────');
-    console.log(`  Public URL   ${publicUrl}`);
-    console.log(`  Dashboard    ${publicUrl}/  (add ?token=… to use the API)`);
-    console.log('');
-    console.log('  On the phone (works on mobile data, no LAN needed):');
-    console.log(`    rlh --url "${wsUrl}"`);
-    console.log('  ─────────────────────────────────────────────────────────────\n');
+    if (!isError) return;
+    for (const line of text.split(/\r?\n/)) {
+      if (/\bERR\b/.test(line)) process.stderr.write(`${line}\n`);
+    }
   };
 
   child.stdout.on('data', (chunk) => scan(chunk, false));
@@ -162,9 +161,9 @@ function main() {
     process.exitCode = 1;
   });
 
-  child.on('exit', (code, signal) => {
+  child.on('exit', (code) => {
     cleanup();
-    console.log(`\n  cloudflared stopped (${signal || `code ${code}`})`);
+    if (code) console.error(`cloudflared exited with code ${code}`);
     process.exitCode = code ?? 0;
   });
 
