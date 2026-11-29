@@ -128,6 +128,7 @@ function main() {
           /* the dashboard just will not see it */
         }
         console.log(publicUrl);
+        console.log(config.token);
       }
     }
     if (!isError) return;

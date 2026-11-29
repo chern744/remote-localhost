@@ -131,10 +131,11 @@ travel inside a WebSocket over HTTPS on port 443, which every network allows.
 start-cloudflare.cmd
 ```
 
-It prints one line — the public hostname — and nothing else:
+It prints the public hostname and the token, one per line, and nothing else:
 
 ```
 https://hopes-mothers-metals-means.trycloudflare.com
+82e1de74fed2b41d1446afb536e991bd
 ```
 
 **3. Point the phone at it.** Build the phone command from that hostname (the dashboard shows it
